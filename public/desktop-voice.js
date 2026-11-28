@@ -15,13 +15,35 @@
     status.style.color = color;
   };
 
-  const normalize = value => String(value || "")
-    .toLocaleLowerCase("el-GR")
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^\p{L}\p{N}\s]/gu, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+  function normalizeWithOffsets(value) {
+    const source = String(value || "");
+    let text = "";
+    const offsets = [];
+
+    for (let i = 0; i < source.length; i++) {
+      const normalized = source[i]
+        .toLocaleLowerCase("el-GR")
+        .normalize("NFD")
+        .replace(/[\u0300-\u036f]/g, "")
+        .replace(/[^\p{L}\p{N}\s]/gu, " ");
+
+      for (const char of normalized) {
+        if (/\s/u.test(char)) {
+          if (text && !text.endsWith(" ")) {
+            text += " ";
+            offsets.push(i);
+          }
+        } else {
+          text += char;
+          offsets.push(i);
+        }
+      }
+    }
+
+    const trimmed = text.trim();
+    const leading = text.length - text.trimStart().length;
+    return { text: trimmed, offsets: offsets.slice(leading, leading + trimmed.length) };
+  }
 
   const wakePattern = /(?:^|\s)(?:hey\s+)?(?:zagkas?|zagka|ζαγκα(?:ς)?)(?=\s|$)/i;
 
@@ -45,14 +67,16 @@
     const spoken = transcript.trim();
     if (!spoken) return;
 
-    const normalized = normalize(spoken);
+    const { text: normalized, offsets } = normalizeWithOffsets(spoken);
     const match = wakePattern.exec(normalized);
 
     if (!sessionActive) {
       if (!match) return;
 
       sessionActive = true;
-      const remainder = normalized.slice(match.index + match[0].length).trim();
+      const remainderStart = match.index + match[0].length;
+      const sourceStart = offsets[remainderStart] ?? spoken.length;
+      const remainder = spoken.slice(sourceStart).trim();
       resetSilenceTimer();
 
       if (remainder.length > 1) {
