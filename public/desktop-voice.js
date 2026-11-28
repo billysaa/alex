@@ -23,7 +23,7 @@
     .replace(/\s+/g, " ")
     .trim();
 
-  const wakePattern = /\b(?:hey\s+)?(?:zagkas?|zagka|ζαγκα(?:ς)?)\b/i;
+  const wakePattern = /(?:^|\s)(?:hey\s+)?(?:zagkas?|zagka|ζαγκα(?:ς)?)(?=\s|$)/i;
 
   function resetSilenceTimer() {
     clearTimeout(silenceTimer);
