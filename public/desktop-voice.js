@@ -3,100 +3,147 @@
   const status = document.getElementById("wakeStatus");
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!toggle || !status) return;
-  let recognition = null, active = false, awaitingCommand = false, restartTimer = null;
+
+  let recognition = null;
+  let running = false;
+  let sessionActive = false;
+  let silenceTimer = null;
+  let restartTimer = null;
 
   const setStatus = (text, color = "#91a0b8") => {
     status.textContent = text;
     status.style.color = color;
   };
-  const normalize = value => value.toLocaleLowerCase("el-GR").normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
-  const hasWake = text => {
-    const t = normalize(text);
-    return /(^|\\s)(ζαγκα|ζαγκά|ζαγκαα|zagka|zagkas)(\\s|$|[,!.])/i.test(t);
-  };
 
-  async function sendCommand(text) {
-    const command = text.trim();
-    if (!command) return;
-    try {
-      const r = await fetch("/api/desktop/command", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ command })
-      });
-      const data = await r.json();
-      if (data.handled) {
-        setStatus(data.message || "Έγινε.", "#8fe3bc");
-        if (window.speechSynthesis) {
-          speechSynthesis.cancel();
-          const u = new SpeechSynthesisUtterance(data.message || "Έγινε");
-          u.lang = "el-GR"; speechSynthesis.speak(u);
-        }
+  const normalize = value => String(value || "")
+    .toLocaleLowerCase("el-GR")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^\p{L}\p{N}\s]/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const wakePattern = /\b(?:hey\s+)?(?:zagkas?|zagka|ζαγκα(?:ς)?)\b/i;
+
+  function resetSilenceTimer() {
+    clearTimeout(silenceTimer);
+    silenceTimer = setTimeout(() => {
+      sessionActive = false;
+      setStatus("Αναμονή για «Hey Zagkas»…", "#91a0b8");
+    }, 5000);
+  }
+
+  function sendToAssistant(command) {
+    const box = document.getElementById("input");
+    const form = document.getElementById("form");
+    if (!box || !form || !command.trim()) return;
+    box.value = command.trim();
+    form.requestSubmit();
+  }
+
+  function handleTranscript(transcript) {
+    const spoken = transcript.trim();
+    if (!spoken) return;
+
+    const normalized = normalize(spoken);
+    const match = wakePattern.exec(normalized);
+
+    if (!sessionActive) {
+      if (!match) return;
+
+      sessionActive = true;
+      const remainder = normalized.slice(match.index + match[0].length).trim();
+      resetSilenceTimer();
+
+      if (remainder.length > 1) {
+        setStatus("Άκουσα: " + remainder, "#8bd7ff");
+        sendToAssistant(remainder);
       } else {
-        const box = document.getElementById("input");
-        box.value = command;
-        document.getElementById("form").requestSubmit();
-        setStatus("Ο Ζάγκας επεξεργάζεται την εντολή…", "#8bd7ff");
+        setStatus("Σε ακούω — πες την εντολή σου.", "#8fe3bc");
       }
-    } catch {
-      setStatus("Δεν μπορώ να συνδεθώ με τον τοπικό βοηθό.", "#ff9b9b");
+      return;
     }
+
+    resetSilenceTimer();
+
+    // Αν επαναληφθεί το wake word μέσα στην ενεργή συνεδρία, αφαίρεσέ το.
+    const command = match
+      ? normalized.slice(match.index + match[0].length).trim()
+      : spoken;
+
+    if (!command) {
+      setStatus("Σε ακούω…", "#8fe3bc");
+      return;
+    }
+
+    setStatus("Στέλνω στον Ζάγκα: " + command, "#8bd7ff");
+    sendToAssistant(command);
   }
 
   function start() {
     if (!Recognition) {
       toggle.checked = false;
-      setStatus("Η συνεχής αναγνώριση δεν υποστηρίζεται σε αυτό το περιβάλλον.", "#ff9b9b");
+      setStatus("Η αναγνώριση ομιλίας δεν υποστηρίζεται. Δοκίμασε Chrome ή Edge.", "#ff9b9b");
       return;
     }
-    active = true;
+
+    if (running) return;
+    running = true;
+    sessionActive = false;
     recognition = new Recognition();
     recognition.lang = "el-GR";
     recognition.continuous = true;
     recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+
     recognition.onresult = event => {
       for (let i = event.resultIndex; i < event.results.length; i++) {
-        if (!event.results[i].isFinal) continue;
-        const spoken = event.results[i][0].transcript.trim();
-        if (awaitingCommand) {
-          awaitingCommand = false;
-          setStatus("Εκτελώ: " + spoken, "#8bd7ff");
-          void sendCommand(spoken);
-        } else if (hasWake(spoken)) {
-          const remainder = spoken.replace(/ζά?γ?κ?α?s?/i, "").trim();
-          if (remainder.length > 2) {
-            setStatus("Άκουσα την εντολή σου…", "#8bd7ff");
-            void sendCommand(remainder);
-          } else {
-            awaitingCommand = true;
-            setStatus("Σε ακούω — πες την εντολή σου.", "#8fe3bc");
-            if (window.speechSynthesis) {
-              const u = new SpeechSynthesisUtterance("Σε ακούω");
-              u.lang = "el-GR"; speechSynthesis.speak(u);
-            }
-          }
+        if (event.results[i].isFinal) {
+          handleTranscript(event.results[i][0].transcript);
         }
       }
     };
+
     recognition.onerror = event => {
       if (event.error === "not-allowed" || event.error === "service-not-allowed") {
-        active = false; toggle.checked = false;
-        setStatus("Δεν δόθηκε άδεια μικροφώνου ή υπηρεσίας αναγνώρισης.", "#ff9b9b");
+        stop();
+        toggle.checked = false;
+        setStatus("Δεν δόθηκε άδεια μικροφώνου. Επίτρεψε την πρόσβαση από τον browser.", "#ff9b9b");
+      } else if (event.error === "audio-capture") {
+        setStatus("Δεν βρέθηκε μικρόφωνο.", "#ff9b9b");
       }
     };
+
     recognition.onend = () => {
-      if (active) restartTimer = setTimeout(() => {
-        try { recognition.start(); } catch {}
-      }, 700);
-      else setStatus("Wake word ανενεργό.");
+      if (running) {
+        clearTimeout(restartTimer);
+        restartTimer = setTimeout(() => {
+          if (!running) return;
+          try { recognition.start(); } catch {}
+        }, 500);
+      }
     };
-    try { recognition.start(); setStatus("Ακούω για «Ζάγκα»…", "#8fe3bc"); }
-    catch { setStatus("Δεν ξεκίνησε το μικρόφωνο. Δοκίμασε ξανά.", "#ff9b9b"); }
+
+    try {
+      recognition.start();
+      setStatus("Ακούω για «Hey Zagkas»…", "#8fe3bc");
+    } catch {
+      running = false;
+      toggle.checked = false;
+      setStatus("Δεν ξεκίνησε το μικρόφωνο. Πάτησε ξανά και επίτρεψε την πρόσβαση.", "#ff9b9b");
+    }
   }
 
   function stop() {
-    active = false; awaitingCommand = false;
+    running = false;
+    sessionActive = false;
+    clearTimeout(silenceTimer);
     clearTimeout(restartTimer);
-    if (recognition) { recognition.onend = null; try { recognition.stop(); } catch {} }
+    if (recognition) {
+      recognition.onend = null;
+      try { recognition.stop(); } catch {}
+    }
+    recognition = null;
     setStatus("Wake word ανενεργό.");
   }
 
